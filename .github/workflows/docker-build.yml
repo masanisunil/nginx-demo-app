@@ -1,0 +1,79 @@
+
+name: Build Image and Update Deployment Repository
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout application repository
+        uses: actions/checkout@v4
+
+      - name: Generate image tag
+        id: image
+        run: echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: sunilmasani/nginx-demo-app:${{ steps.image.outputs.tag }}
+
+      - name: Checkout deployment repository using bot
+        uses: actions/checkout@v4
+        with:
+          repository: masanisunil/argocd-helm-demo
+          token: ${{ secrets.DEPLOYMENT_BOT_TOKEN }}
+          path: deployment-repo
+
+      - name: Update Helm values
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          python -m pip install pyyaml
+
+          python - <<'PY'
+          import yaml
+          import os
+
+          path = "deployment-repo/values.yaml"
+
+          with open(path, "r") as file:
+              values = yaml.safe_load(file)
+
+          values["image"]["repository"] = "sunilmasani/nginx-demo-app"
+          values["image"]["tag"] = os.environ["IMAGE_TAG"]
+
+          with open(path, "w") as file:
+              yaml.safe_dump(values, file, sort_keys=False)
+
+          print("Updated image configuration:")
+          print(values["image"])
+          PY
+
+      - name: Commit and push using generic GitHub bot
+        working-directory: deployment-repo
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          git config user.name "sunilmasani-deploy-bot"
+          git config user.email "YOUR_BOT_EMAIL"
+
+          git add values.yaml
+          git commit -m "Update nginx-demo-app image to $IMAGE_TAG"
+          git push origin HEAD:main
